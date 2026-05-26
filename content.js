@@ -180,29 +180,37 @@
   var ChatCtrl = {
     getInput: function() {
       return (
-        document.querySelector('div.ProseMirror[contenteditable="true"]') ||
         document.querySelector('#prompt-textarea') ||
+        document.querySelector('[data-testid="chat-input"]') ||
+        document.querySelector('div.ProseMirror[contenteditable="true"]') ||
+        document.querySelector('form textarea') ||
+        document.querySelector('form [contenteditable="true"]') ||
         document.querySelector('textarea[placeholder]') ||
-        document.querySelector('[contenteditable="true"]')
+        document.querySelector('[contenteditable="true"][data-placeholder]')
       );
     },
 
     getSendButton: function() {
       var btns = document.querySelectorAll('button');
       for (var i = 0; i < btns.length; i++) {
-        var label = btns[i].getAttribute('aria-label') || '';
+        var label = (btns[i].getAttribute('aria-label') || '').toLowerCase();
         var testid = btns[i].getAttribute('data-testid') || '';
-        if (/send|submit|发送/i.test(label) || testid === 'send-button') {
+        if (testid === 'send-button' || /send|submit|发送|send message/i.test(label)) {
           return btns[i];
         }
       }
-      // Fallback: find a button that is a sibling of the input
+      // Fallback: button inside the same form/container as the input
       var input = this.getInput();
       if (input) {
-        var parent = input.closest('form') || input.parentElement;
-        while (parent && parent.tagName !== 'BODY') {
-          var btn = parent.querySelector('button');
+        var form = input.closest('form');
+        if (form) {
+          var btn = form.querySelector('button[type="submit"]') || form.querySelector('button');
           if (btn) return btn;
+        }
+        var parent = input.parentElement;
+        while (parent && parent.tagName !== 'BODY') {
+          var b = parent.querySelector('button');
+          if (b) return b;
           parent = parent.parentElement;
         }
       }
@@ -211,22 +219,34 @@
 
     sendMessage: function(text) {
       var input = this.getInput();
-      if (!input) return false;
+      if (!input) {
+        console.warn('[AnchorQA] Cannot find ChatGPT input element');
+        return false;
+      }
 
-      // Focus and fill the input
       input.focus();
 
       if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
-        // Standard input
-        input.value = text;
+        // Use native value setter for React compatibility
+        var desc = Object.getOwnPropertyDescriptor(
+          input.tagName === 'TEXTAREA'
+            ? window.HTMLTextAreaElement.prototype
+            : window.HTMLInputElement.prototype,
+          'value'
+        );
+        if (desc && desc.set) {
+          desc.set.call(input, text);
+        } else {
+          input.value = text;
+        }
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.dispatchEvent(new Event('change', { bubbles: true }));
       } else {
-        // contenteditable div
+        // contenteditable div — clear then insert
         input.textContent = '';
         input.focus();
-        // Use execCommand for contenteditable
         try {
+          document.execCommand('selectAll', false, null);
           document.execCommand('insertText', false, text);
         } catch (e) {
           input.textContent = text;
@@ -235,18 +255,37 @@
         input.dispatchEvent(new Event('change', { bubbles: true }));
       }
 
-      // Click send
-      var btn = this.getSendButton();
-      if (btn && !btn.disabled) {
-        setTimeout(function() { btn.click(); }, 100);
-        return true;
+      // Verify text was set
+      var currentVal = input.tagName === 'TEXTAREA' || input.tagName === 'INPUT'
+        ? input.value : (input.textContent || input.innerText || '');
+      if (!currentVal || currentVal.trim().length === 0) {
+        console.warn('[AnchorQA] Input may not have been filled correctly');
       }
-      // Try pressing Enter if button not found
+
+      // Wait for React to process, then click send or press Enter
+      var btn = this.getSendButton();
+      var self = this;
+      var delay = btn ? 250 : 150;
+
       setTimeout(function() {
-        input.dispatchEvent(new KeyboardEvent('keydown', {
-          key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true
-        }));
-      }, 100);
+        // Re-query the button in case it was just enabled by React
+        var sendBtn = self.getSendButton();
+        if (sendBtn && !sendBtn.disabled && !sendBtn.hasAttribute('disabled')) {
+          sendBtn.click();
+        } else {
+          // Fallback: dispatch Enter to the input
+          input.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+            bubbles: true, cancelable: true
+          }));
+          // Also try submitting the parent form
+          var form = input.closest('form');
+          if (form) {
+            form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+          }
+        }
+      }, delay);
+
       return true;
     },
 
