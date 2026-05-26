@@ -322,7 +322,24 @@
       var paraEl = anchorBtn.parentElement;
       var msgId = anchorBtn.getAttribute('data-aq-msg');
       var paraIdx = parseInt(anchorBtn.getAttribute('data-aq-para'), 10);
-      var paraText = (paraEl.textContent || '').trim();
+      var fullParaText = (paraEl.textContent || '').trim();
+
+      // Capture selected text within this paragraph (like ChatGPT native "Ask ChatGPT")
+      var sel = window.getSelection();
+      var quoteText = fullParaText;
+      var isSelection = false;
+      if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+        try {
+          var range = sel.getRangeAt(0);
+          if (paraEl.contains(range.commonAncestorContainer)) {
+            var st = sel.toString().trim();
+            if (st.length > 0) {
+              quoteText = st;
+              isSelection = true;
+            }
+          }
+        } catch (e) { /* cross-boundary selection, ignore */ }
+      }
 
       // Already has an active input?
       var existing = paraEl.querySelector('.aq-input-wrapper');
@@ -331,19 +348,34 @@
         return;
       }
 
-      // Also close any other open inputs
+      // Close any other open inputs
       document.querySelectorAll('.aq-input-wrapper').forEach(function(w) { w.remove(); });
       document.querySelectorAll('.aq-anchor-btn.aq-active').forEach(function(b) {
         b.classList.remove('aq-active');
       });
       anchorBtn.classList.add('aq-active');
 
+      // Show quote indicator if text is selected
+      if (isSelection) {
+        var quoteHint = document.createElement('div');
+        quoteHint.className = 'aq-quote-hint';
+        quoteHint.textContent = '"' + (quoteText.length > 80 ? quoteText.slice(0, 80) + '...' : quoteText) + '"';
+        quoteHint.setAttribute('data-aq-quote', '1');
+        if (paraEl.nextSibling) {
+          paraEl.parentNode.insertBefore(quoteHint, paraEl.nextSibling);
+        } else {
+          paraEl.parentNode.appendChild(quoteHint);
+        }
+      }
+
       var wrapper = document.createElement('div');
       wrapper.className = 'aq-input-wrapper';
 
       var textarea = document.createElement('textarea');
       textarea.className = 'aq-input-field';
-      textarea.placeholder = 'What would you like to ask about this paragraph?';
+      textarea.placeholder = isSelection ?
+        'Ask about the selected text...' :
+        'What would you like to ask about this paragraph?';
       textarea.rows = 2;
 
       var actions = document.createElement('div');
@@ -362,7 +394,6 @@
       wrapper.appendChild(textarea);
       wrapper.appendChild(actions);
 
-      // Insert after the paragraph
       if (paraEl.nextSibling) {
         paraEl.parentNode.insertBefore(wrapper, paraEl.nextSibling);
       } else {
@@ -373,26 +404,26 @@
 
       var cleanup = function() {
         wrapper.remove();
+        if (quoteHint) quoteHint.remove();
         anchorBtn.classList.remove('aq-active');
       };
 
       var doSubmit = function() {
         var question = textarea.value.trim();
         if (!question) return;
-        if (pendingThreadId) return; // Already waiting for a response
+        if (pendingThreadId) return;
 
-        // Disable UI
         sendBtn.disabled = true;
         textarea.disabled = true;
         sendBtn.textContent = 'Asking...';
 
-        // Create thread
-        var thread = Threads.create(msgId, paraIdx, paraText, question);
+        // Create thread with the exact quoted text (selected or full paragraph)
+        var thread = Threads.create(msgId, paraIdx, quoteText, question);
         pendingThreadId = thread.id;
 
         // Build contextualized message
-        var fullMsg = 'Regarding this paragraph from your previous answer:\n"""\n' +
-          paraText + '\n"""\n\n' +
+        var fullMsg = 'Regarding this text from your previous answer:\n"""\n' +
+          quoteText + '\n"""\n\n' +
           'My follow-up question: ' + question;
 
         // Replace input wrapper with loading placeholder
@@ -403,7 +434,6 @@
         wrapper.parentNode.insertBefore(loadingEl, wrapper);
         cleanup();
 
-        // Send via ChatGPT
         var sent = ChatCtrl.sendMessage(fullMsg);
         if (!sent) {
           Threads.failThread(thread.id);
@@ -412,7 +442,6 @@
           return;
         }
 
-        // Wait for response
         ChatCtrl.waitForResponse(function(err, msgEl, text) {
           pendingThreadId = null;
 
@@ -422,31 +451,26 @@
             return;
           }
 
-          // Update thread with answer
           Threads.updateAnswer(thread.id, text);
 
-          // Render the thread card
           loadingEl.remove();
           var card = UI.createThreadCard(thread, text, 0, msgEl);
           var anchorEl = anchorBtn.parentElement;
-          var container = anchorEl.querySelector('.aq-thread-container') || anchorEl.parentElement;
 
-          // Insert after anchor paragraph or after existing thread content
-          var insertAfter = anchorEl;
-          var next = insertAfter.nextSibling;
-          if (next && next.classList && next.classList.contains('aq-thread-card')) {
-            insertAfter = next;
+          var insertRef = anchorEl;
+          var next = insertRef.nextSibling;
+          while (next && next.classList && next.classList.contains('aq-thread-card')) {
+            insertRef = next;
+            next = insertRef.nextSibling;
           }
-          if (insertAfter.nextSibling) {
-            insertAfter.parentNode.insertBefore(card, insertAfter.nextSibling);
+          if (insertRef.nextSibling) {
+            insertRef.parentNode.insertBefore(card, insertRef.nextSibling);
           } else {
-            insertAfter.parentNode.appendChild(card);
+            insertRef.parentNode.appendChild(card);
           }
 
-          // Collapse the original message pair at the bottom
           UI.collapseOriginalMessages(msgEl);
 
-          // Re-add anchors to the new answer content
           processMessageContent(card.querySelector('.aq-thread-answer-body'), 'thread_' + thread.id, 0);
         });
       };
@@ -491,7 +515,13 @@
       // Answer body
       var body = document.createElement('div');
       body.className = 'aq-thread-answer-body';
-      body.innerHTML = simpleMD(answer);
+      // Show the quoted text as a reference block
+      var bodyHTML = '';
+      if (thread.paraText) {
+        bodyHTML += '<blockquote class="aq-quote">' + htmlEscape(thread.paraText) + '</blockquote>';
+      }
+      bodyHTML += simpleMD(answer);
+      body.innerHTML = bodyHTML;
       body.setAttribute('data-aq-thread-answer', thread.id);
 
       card.appendChild(bar);

@@ -269,6 +269,38 @@ body.dark :root,
 }
 
 /* ============================================
+   Quote hint (shown when text is selected)
+   ============================================ */
+
+.aq-quote-hint {
+  font-size: 12px;
+  color: var(--aq-primary);
+  background: var(--aq-bg-hover);
+  padding: 4px 10px;
+  margin: 4px 0;
+  border-radius: 4px;
+  border-left: 3px solid var(--aq-primary);
+  font-style: italic;
+  animation: aq-slide-in 0.15s ease-out;
+}
+
+/* ============================================
+   Quote block inside thread answer card
+   ============================================ */
+
+.aq-quote {
+  margin: 0 0 8px 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--aq-primary);
+  background: var(--aq-bg-hover);
+  color: var(--aq-text-secondary);
+  font-size: 12px;
+  font-style: italic;
+  border-radius: 0 4px 4px 0;
+  white-space: pre-wrap;
+}
+
+/* ============================================
    Loading Spinner
    ============================================ */
 
