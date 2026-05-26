@@ -515,20 +515,16 @@
      ============================================================ */
 
   function findPrecedingUserMessage(assistantEl) {
-    var container = assistantEl.closest('[data-testid^="conversation-turn"]') ||
-                    assistantEl.closest('article') ||
-                    assistantEl.parentElement;
-
-    if (container) {
-      // Walk backwards through siblings
-      var prev = container.previousElementSibling;
-      while (prev) {
-        var userMsg = prev.querySelector('[data-message-author-role="user"]');
-        if (userMsg) return userMsg;
-        prev = prev.previousElementSibling;
+    // Find the last user message that appears before this assistant in document order
+    var allUserMsgs = document.querySelectorAll('[data-message-author-role="user"]');
+    var lastBefore = null;
+    for (var i = 0; i < allUserMsgs.length; i++) {
+      var pos = allUserMsgs[i].compareDocumentPosition(assistantEl);
+      if (pos & Node.DOCUMENT_POSITION_FOLLOWING) {
+        lastBefore = allUserMsgs[i];
       }
     }
-    return null;
+    return lastBefore;
   }
 
   function collapseSingleMessage(msgEl, label) {
