@@ -49,15 +49,15 @@ body.dark :root,
 }
 
 /* ============================================
-   Anchor Button
+   Floating Ask Button (appears on text selection)
    ============================================ */
 
-.aq-anchor-btn {
-  display: inline-flex;
+.aq-floating-ask-btn {
+  display: flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   background: var(--aq-primary);
   color: #ffffff;
@@ -65,36 +65,29 @@ body.dark :root,
   line-height: 1;
   cursor: pointer;
   border: none;
-  opacity: 0;
-  transform: scale(0.8);
-  transition: opacity 0.15s ease, transform 0.15s ease, background 0.15s ease;
-  vertical-align: middle;
-  margin-left: 4px;
-  flex-shrink: 0;
-  user-select: none;
-  z-index: 10;
-  position: relative;
+  z-index: 9999;
+  box-shadow: 0 2px 8px var(--aq-shadow);
+  transition: transform 0.12s ease, background 0.12s ease;
+  animation: aq-pop-in 0.15s ease-out;
 }
 
-.aq-anchor-btn:hover {
+.aq-floating-ask-btn:hover {
   background: var(--aq-primary-hover);
-  transform: scale(1.1);
+  transform: scale(1.15);
 }
 
-.aq-anchor-btn:active {
-  transform: scale(0.95);
+.aq-floating-ask-btn:active {
+  transform: scale(0.9);
 }
 
-/* Show anchor button when hovering over a paragraph */
+@keyframes aq-pop-in {
+  from { opacity: 0; transform: scale(0.5); }
+  to   { opacity: 1; transform: scale(1); }
+}
+
+/* Anchorable paragraphs (no visible button, just a marker for selection detection) */
 .aq-anchorable {
   position: relative;
-}
-
-.aq-anchorable:hover .aq-anchor-btn,
-.aq-anchorable:focus-within .aq-anchor-btn,
-.aq-anchor-btn.aq-active {
-  opacity: 1;
-  transform: scale(1);
 }
 
 /* ============================================

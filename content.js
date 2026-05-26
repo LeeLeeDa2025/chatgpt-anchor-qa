@@ -300,46 +300,9 @@
      ============================================================ */
 
   var UI = {
-    createAnchorBtn: function(msgId, paraIdx) {
-      var btn = document.createElement('button');
-      btn.className = 'aq-anchor-btn';
-      btn.innerHTML = '&#x2795;';
-      btn.title = 'Ask about this paragraph';
-      btn.setAttribute('data-aq-msg', msgId);
-      btn.setAttribute('data-aq-para', paraIdx);
-
-      btn.addEventListener('click', function(e) {
-        e.preventDefault();
-        e.stopPropagation();
-        btn.classList.add('aq-active');
-        UI.showInputBox(btn);
-      });
-
-      return btn;
-    },
-
-    showInputBox: function(anchorBtn) {
-      var paraEl = anchorBtn.parentElement;
-      var msgId = anchorBtn.getAttribute('data-aq-msg');
-      var paraIdx = parseInt(anchorBtn.getAttribute('data-aq-para'), 10);
+    showInputBox: function(paraEl, msgId, paraIdx, quoteText) {
       var fullParaText = (paraEl.textContent || '').trim();
-
-      // Capture selected text within this paragraph (like ChatGPT native "Ask ChatGPT")
-      var sel = window.getSelection();
-      var quoteText = fullParaText;
-      var isSelection = false;
-      if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
-        try {
-          var range = sel.getRangeAt(0);
-          if (paraEl.contains(range.commonAncestorContainer)) {
-            var st = sel.toString().trim();
-            if (st.length > 0) {
-              quoteText = st;
-              isSelection = true;
-            }
-          }
-        } catch (e) { /* cross-boundary selection, ignore */ }
-      }
+      var isSelection = (quoteText !== fullParaText);
 
       // Already has an active input?
       var existing = paraEl.querySelector('.aq-input-wrapper');
@@ -350,17 +313,13 @@
 
       // Close any other open inputs
       document.querySelectorAll('.aq-input-wrapper').forEach(function(w) { w.remove(); });
-      document.querySelectorAll('.aq-anchor-btn.aq-active').forEach(function(b) {
-        b.classList.remove('aq-active');
-      });
-      anchorBtn.classList.add('aq-active');
 
-      // Show quote indicator if text is selected
+      // Show quote indicator
+      var quoteHint = null;
       if (isSelection) {
-        var quoteHint = document.createElement('div');
+        quoteHint = document.createElement('div');
         quoteHint.className = 'aq-quote-hint';
         quoteHint.textContent = '"' + (quoteText.length > 80 ? quoteText.slice(0, 80) + '...' : quoteText) + '"';
-        quoteHint.setAttribute('data-aq-quote', '1');
         if (paraEl.nextSibling) {
           paraEl.parentNode.insertBefore(quoteHint, paraEl.nextSibling);
         } else {
@@ -405,7 +364,6 @@
       var cleanup = function() {
         wrapper.remove();
         if (quoteHint) quoteHint.remove();
-        anchorBtn.classList.remove('aq-active');
       };
 
       var doSubmit = function() {
@@ -455,9 +413,8 @@
 
           loadingEl.remove();
           var card = UI.createThreadCard(thread, text, 0, msgEl);
-          var anchorEl = anchorBtn.parentElement;
 
-          var insertRef = anchorEl;
+          var insertRef = paraEl;
           var next = insertRef.nextSibling;
           while (next && next.classList && next.classList.contains('aq-thread-card')) {
             insertRef = next;
@@ -621,7 +578,6 @@
       // Skip empty elements, very short text, code blocks
       if (text.length < 15) continue;
       if (el.closest('pre, code, .aq-thread-card')) continue;
-      if (el.querySelector('.aq-anchor-btn')) continue;
       result.push(el);
     }
     return result;
@@ -630,12 +586,9 @@
   function processMessageContent(container, msgId, baseParaIdx) {
     var elements = getAnchorableElements(container);
     elements.forEach(function(el, idx) {
-      if (el.querySelector('.aq-anchor-btn')) return;
       el.classList.add('aq-anchorable');
 
       var paraIdx = baseParaIdx + idx;
-      var btn = UI.createAnchorBtn(msgId, paraIdx);
-      el.appendChild(btn);
 
       // Restore saved threads for this paragraph
       var existing = Threads.findByMsgAndPara(msgId, paraIdx);
@@ -657,6 +610,123 @@
     }
     processMessageContent(msgEl, msgId, 0);
   }
+
+  /* ============================================================
+     Floating Ask Button (appears on text selection)
+     ============================================================ */
+
+  var floatingBtn = null;
+
+  function getFloatingBtn() {
+    if (floatingBtn) return floatingBtn;
+    floatingBtn = document.createElement('button');
+    floatingBtn.className = 'aq-floating-ask-btn';
+    floatingBtn.innerHTML = '&#x2795;';
+    floatingBtn.title = 'Ask about selected text';
+    floatingBtn.style.display = 'none';
+    document.body.appendChild(floatingBtn);
+    return floatingBtn;
+  }
+
+  function findParagraphForNode(node) {
+    // Walk up from the selection node to find an anchorable paragraph
+    var el = node.nodeType === 1 ? node : node.parentElement;
+    while (el && el !== document.body) {
+      if (el.classList && el.classList.contains('aq-anchorable')) return el;
+      if (el.tagName === 'P' || el.tagName === 'LI' || /^H[1-4]$/.test(el.tagName)) return el;
+      el = el.parentElement;
+    }
+    return null;
+  }
+
+  function getSelectionInfo() {
+    var sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+
+    var range = sel.getRangeAt(0);
+    var text = sel.toString().trim();
+    if (text.length < 3) return null;
+
+    var paraEl = findParagraphForNode(range.commonAncestorContainer);
+    if (!paraEl) return null;
+
+    // Check selection is within an assistant message (not our injected UI)
+    var assistantMsg = paraEl.closest('[data-message-author-role="assistant"]');
+    if (!assistantMsg) return null;
+    if (assistantMsg.closest('.aq-thread-card')) return null;
+
+    var msgId = assistantMsg.getAttribute('data-message-id') || '';
+    var paras = getAnchorableElements(assistantMsg);
+    var paraIdx = 0;
+    for (var i = 0; i < paras.length; i++) {
+      if (paras[i] === paraEl || paraEl.contains(paras[i]) || paras[i].contains(paraEl)) {
+        paraIdx = i; break;
+      }
+    }
+
+    return { paraEl: paraEl, msgId: msgId, paraIdx: paraIdx, quoteText: text };
+  }
+
+  function positionFloatingBtn() {
+    var btn = getFloatingBtn();
+    var info = getSelectionInfo();
+    if (!info) {
+      btn.style.display = 'none';
+      return;
+    }
+
+    var sel = window.getSelection();
+    var range = sel.getRangeAt(0);
+    var rect = range.getBoundingClientRect();
+
+    btn.style.display = 'flex';
+    btn.style.position = 'fixed';
+    btn.style.left = Math.min(rect.right + 6, window.innerWidth - 36) + 'px';
+    btn.style.top = Math.max(rect.bottom - 18, 8) + 'px';
+    btn.style.zIndex = '9999';
+
+    // Store selection info on button for click handler
+    btn._aqInfo = info;
+  }
+
+  function hideFloatingBtn() {
+    if (floatingBtn) floatingBtn.style.display = 'none';
+  }
+
+  // Listen for selections
+  document.addEventListener('mouseup', function() {
+    setTimeout(positionFloatingBtn, 60);
+  });
+
+  document.addEventListener('keyup', function(e) {
+    if (e.key === 'Shift') {
+      setTimeout(positionFloatingBtn, 60);
+    }
+  });
+
+  document.addEventListener('selectionchange', function() {
+    var sel = window.getSelection();
+    if (!sel || sel.isCollapsed) {
+      hideFloatingBtn();
+    }
+  });
+
+  // Click handler for floating button
+  getFloatingBtn().addEventListener('click', function(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    var info = floatingBtn._aqInfo;
+    if (!info) return;
+    hideFloatingBtn();
+    UI.showInputBox(info.paraEl, info.msgId, info.paraIdx, info.quoteText);
+  });
+
+  // Hide floating button when clicking elsewhere
+  document.addEventListener('mousedown', function(e) {
+    if (floatingBtn && e.target !== floatingBtn && !floatingBtn.contains(e.target)) {
+      hideFloatingBtn();
+    }
+  });
 
   /* ============================================================
      DOM Observer
