@@ -17,6 +17,7 @@
 
   var pendingThreadId = null;
   var urlCheckTimer = null;
+  var observerHealthTimer = null;
   var mainObserver = null;
   var currentConvId = null;
 
@@ -670,7 +671,6 @@
         for (var j = 0; j < m.addedNodes.length; j++) {
           var node = m.addedNodes[j];
           if (node.nodeType === 1) {
-            // Check if this node or its descendants contain assistant messages
             if (node.querySelectorAll) {
               var msgs = node.querySelectorAll('[data-message-author-role="assistant"]');
               if (msgs.length > 0) shouldProcess = true;
@@ -692,6 +692,15 @@
       childList: true,
       subtree: true
     });
+
+    // Periodically verify observer is still attached to live DOM
+    if (observerHealthTimer) clearInterval(observerHealthTimer);
+    observerHealthTimer = setInterval(function() {
+      if (!document.contains(container)) {
+        // Container was removed from DOM - restart
+        startObserver();
+      }
+    }, 2000);
   }
 
   /* ============================================================
@@ -704,20 +713,31 @@
       // Save current
       if (currentConvId) Threads.save(currentConvId);
 
-      var oldId = currentConvId;
       currentConvId = newId;
 
       // Load new
       Threads.load(currentConvId);
 
-      // Reset processed flags
+      // Reset processed flags on ALL elements (some may be stale)
       var processed = document.querySelectorAll('[data-aq-processed]');
       processed.forEach(function(el) { el.removeAttribute('data-aq-processed'); });
 
-      // Process messages for new conversation
-      setTimeout(function() {
-        processAllExistingMessages();
-      }, 500);
+      // Restart observer (container may have been replaced during SPA nav)
+      startObserver();
+
+      // Process messages - retry a few times in case DOM is still loading
+      var retries = 0;
+      var maxRetries = 5;
+      var tryProcess = function() {
+        var msgs = findAllAssistantMessages();
+        if (msgs.length > 0 || retries >= maxRetries) {
+          processAllExistingMessages();
+        } else {
+          retries++;
+          setTimeout(tryProcess, 400);
+        }
+      };
+      setTimeout(tryProcess, 300);
     }
   }
 
