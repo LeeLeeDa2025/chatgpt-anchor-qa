@@ -1,0 +1,356 @@
+/* ============================================
+   ChatGPT Anchor Q&A - Injected Styles
+   ============================================ */
+
+/* CSS Custom Properties (Light Theme Default) */
+:root {
+  --aq-primary: #6366f1;
+  --aq-primary-hover: #4f46e5;
+  --aq-bg: #ffffff;
+  --aq-bg-hover: #f8f7ff;
+  --aq-border: #e0e0e0;
+  --aq-text: #1a1a1a;
+  --aq-text-secondary: #666666;
+  --aq-input-bg: #f5f5f5;
+  --aq-shadow: rgba(0, 0, 0, 0.08);
+  --aq-thread-colors: #6366f1, #8b5cf6, #a855f7, #c084fc, #d8b4fe;
+}
+
+/* Dark Theme */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --aq-primary: #818cf8;
+    --aq-primary-hover: #6366f1;
+    --aq-bg: #1e1e2e;
+    --aq-bg-hover: #252540;
+    --aq-border: #3a3a4a;
+    --aq-text: #e4e4e4;
+    --aq-text-secondary: #999999;
+    --aq-input-bg: #2a2a3a;
+    --aq-shadow: rgba(0, 0, 0, 0.3);
+    --aq-thread-colors: #818cf8, #a78bfa, #c084fc, #d8b4fe, #e9d5ff;
+  }
+}
+
+/* ChatGPT dark mode override */
+html.dark :root,
+body.dark :root,
+[data-theme="dark"] :root {
+  --aq-primary: #818cf8;
+  --aq-primary-hover: #6366f1;
+  --aq-bg: #1e1e2e;
+  --aq-bg-hover: #252540;
+  --aq-border: #3a3a4a;
+  --aq-text: #e4e4e4;
+  --aq-text-secondary: #999999;
+  --aq-input-bg: #2a2a3a;
+  --aq-shadow: rgba(0, 0, 0, 0.3);
+  --aq-thread-colors: #818cf8, #a78bfa, #c084fc, #d8b4fe, #e9d5ff;
+}
+
+/* ============================================
+   Anchor Button
+   ============================================ */
+
+.aq-anchor-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--aq-primary);
+  color: #ffffff;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  border: none;
+  opacity: 0;
+  transform: scale(0.8);
+  transition: opacity 0.15s ease, transform 0.15s ease, background 0.15s ease;
+  vertical-align: middle;
+  margin-left: 4px;
+  flex-shrink: 0;
+  user-select: none;
+  z-index: 10;
+  position: relative;
+}
+
+.aq-anchor-btn:hover {
+  background: var(--aq-primary-hover);
+  transform: scale(1.1);
+}
+
+.aq-anchor-btn:active {
+  transform: scale(0.95);
+}
+
+/* Show anchor button when hovering over a paragraph */
+.aq-anchorable {
+  position: relative;
+}
+
+.aq-anchorable:hover .aq-anchor-btn,
+.aq-anchorable:focus-within .aq-anchor-btn,
+.aq-anchor-btn.aq-active {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* ============================================
+   Thread Container (inline below paragraph)
+   ============================================ */
+
+.aq-thread-container {
+  margin: 4px 0 4px 0;
+  border-left: 3px solid var(--aq-primary);
+  padding-left: 12px;
+  animation: aq-slide-in 0.2s ease-out;
+}
+
+@keyframes aq-slide-in {
+  from {
+    opacity: 0;
+    max-height: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    max-height: 2000px;
+    transform: translateY(0);
+  }
+}
+
+/* ============================================
+   Question Input Box
+   ============================================ */
+
+.aq-input-wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+.aq-input-field {
+  width: 100%;
+  min-height: 36px;
+  max-height: 120px;
+  padding: 8px 10px;
+  border: 1px solid var(--aq-border);
+  border-radius: 8px;
+  background: var(--aq-input-bg);
+  color: var(--aq-text);
+  font-size: 13px;
+  font-family: inherit;
+  line-height: 1.4;
+  resize: vertical;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.aq-input-field:focus {
+  border-color: var(--aq-primary);
+  box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.2);
+}
+
+.aq-input-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.aq-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: none;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, opacity 0.15s ease;
+  font-family: inherit;
+}
+
+.aq-btn-send {
+  background: var(--aq-primary);
+  color: #ffffff;
+}
+
+.aq-btn-send:hover {
+  background: var(--aq-primary-hover);
+}
+
+.aq-btn-send:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.aq-btn-cancel {
+  background: transparent;
+  color: var(--aq-text-secondary);
+  border: 1px solid var(--aq-border);
+}
+
+.aq-btn-cancel:hover {
+  background: var(--aq-bg-hover);
+}
+
+/* ============================================
+   Thread Answer Card
+   ============================================ */
+
+.aq-thread-card {
+  margin: 4px 0;
+  border-radius: 8px;
+  background: var(--aq-bg);
+  border: 1px solid var(--aq-border);
+  overflow: hidden;
+}
+
+.aq-thread-card .aq-thread-question-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--aq-bg-hover);
+  cursor: pointer;
+  user-select: none;
+  font-size: 12px;
+  color: var(--aq-text-secondary);
+  border-bottom: 1px solid transparent;
+  transition: border-color 0.15s ease;
+}
+
+.aq-thread-card.aq-expanded .aq-thread-question-bar {
+  border-bottom-color: var(--aq-border);
+}
+
+.aq-thread-question-bar .aq-question-label {
+  font-weight: 600;
+  color: var(--aq-primary);
+  white-space: nowrap;
+}
+
+.aq-thread-question-bar .aq-question-preview {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aq-thread-question-bar .aq-toggle-icon {
+  font-size: 10px;
+  transition: transform 0.15s ease;
+  color: var(--aq-text-secondary);
+}
+
+.aq-thread-card.aq-expanded .aq-toggle-icon {
+  transform: rotate(90deg);
+}
+
+.aq-thread-answer-body {
+  display: none;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--aq-text);
+}
+
+.aq-thread-card.aq-expanded .aq-thread-answer-body {
+  display: block;
+}
+
+/* Recursive nesting for sub-threads */
+.aq-thread-card .aq-thread-container {
+  margin-left: 4px;
+}
+
+/* ============================================
+   Loading Spinner
+   ============================================ */
+
+.aq-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  font-size: 13px;
+  color: var(--aq-text-secondary);
+}
+
+.aq-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--aq-border);
+  border-top-color: var(--aq-primary);
+  border-radius: 50%;
+  animation: aq-spin 0.8s linear infinite;
+}
+
+@keyframes aq-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ============================================
+   Collapsed Original Message (at the bottom)
+   ============================================ */
+
+.aq-collapsed-msg {
+  padding: 6px 12px !important;
+  max-height: 32px !important;
+  overflow: hidden !important;
+  opacity: 0.6 !important;
+  font-size: 12px !important;
+  cursor: pointer !important;
+  border-left: 3px solid var(--aq-primary) !important;
+  background: var(--aq-bg-hover) !important;
+  transition: opacity 0.15s ease, max-height 0.3s ease !important;
+}
+
+.aq-collapsed-msg:hover {
+  opacity: 0.9 !important;
+}
+
+.aq-collapsed-msg.aq-uncollapsed {
+  max-height: none !important;
+  opacity: 1 !important;
+}
+
+.aq-collapsed-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--aq-primary);
+  font-weight: 500;
+  font-size: 11px;
+}
+
+/* ============================================
+   Thread Depth Color Variations
+   ============================================ */
+
+.aq-depth-0 { border-left-color: #6366f1; }
+.aq-depth-1 { border-left-color: #8b5cf6; }
+.aq-depth-2 { border-left-color: #a855f7; }
+.aq-depth-3 { border-left-color: #c084fc; }
+.aq-depth-4 { border-left-color: #d8b4fe; }
+
+/* Depth color for dark mode */
+@media (prefers-color-scheme: dark) {
+  .aq-depth-0 { border-left-color: #818cf8; }
+  .aq-depth-1 { border-left-color: #a78bfa; }
+  .aq-depth-2 { border-left-color: #c084fc; }
+  .aq-depth-3 { border-left-color: #d8b4fe; }
+  .aq-depth-4 { border-left-color: #e9d5ff; }
+}
+
+/* ============================================
+   Utility
+   ============================================ */
+
+.aq-hidden {
+  display: none !important;
+}

@@ -1,0 +1,762 @@
+(function() {
+  'use strict';
+
+  /* ============================================================
+     Constants
+     ============================================================ */
+
+  var STREAM_STABLE_MS = 2000;
+  var STREAM_TIMEOUT_MS = 90000;
+  var STREAM_POLL_MS = 400;
+  var STORAGE_KEY = 'chatgpt-anchor-qa';
+  var URL_CHECK_INTERVAL = 800;
+
+  /* ============================================================
+     State
+     ============================================================ */
+
+  var pendingThreadId = null;
+  var urlCheckTimer = null;
+  var mainObserver = null;
+  var currentConvId = null;
+
+  /* ============================================================
+     Helpers
+     ============================================================ */
+
+  function uid() {
+    return 'aq_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+  }
+
+  function getConvId() {
+    var m = location.pathname.match(/\/c\/([a-zA-Z0-9_-]+)/);
+    return m ? m[1] : '_new_' + location.pathname.replace(/\//g, '_');
+  }
+
+  function htmlEscape(str) {
+    var div = document.createElement('div');
+    div.textContent = str;
+    return div.innerHTML;
+  }
+
+  function simpleMD(text) {
+    return htmlEscape(text)
+      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+      .replace(/\*(.+?)\*/g, '<em>$1</em>')
+      .replace(/`(.+?)`/g, '<code>$1</code>')
+      .replace(/\n/g, '<br>');
+  }
+
+  /* ============================================================
+     Storage
+     ============================================================ */
+
+  function loadAllData() {
+    try {
+      var raw = localStorage.getItem(STORAGE_KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function saveAllData(data) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    } catch (e) {
+      // localStorage full or unavailable
+    }
+  }
+
+  function getConvData(convId) {
+    var all = loadAllData();
+    return all[convId] || {};
+  }
+
+  function saveConvData(convId, data) {
+    var all = loadAllData();
+    all[convId] = data;
+    saveAllData(all);
+  }
+
+  /* ============================================================
+     Thread Manager
+     ============================================================ */
+
+  var Threads = {
+    _data: {}, // { threadId: ThreadNode }
+
+    load: function(convId) {
+      this._data = {};
+      var saved = getConvData(convId);
+      for (var key in saved) {
+        if (saved.hasOwnProperty(key)) {
+          this._data[key] = saved[key];
+        }
+      }
+    },
+
+    save: function(convId) {
+      saveConvData(convId, this._data);
+    },
+
+    create: function(msgId, paraIdx, paraText, question) {
+      var id = uid();
+      this._data[id] = {
+        id: id,
+        msgId: msgId,
+        paraIdx: paraIdx,
+        paraText: paraText,
+        question: question,
+        answer: '',
+        children: [],
+        expanded: true,
+        pending: true
+      };
+      this.save(getConvId());
+      return this._data[id];
+    },
+
+    updateAnswer: function(id, answer) {
+      if (this._data[id]) {
+        this._data[id].answer = answer;
+        this._data[id].pending = false;
+        this.save(getConvId());
+      }
+    },
+
+    failThread: function(id) {
+      if (this._data[id]) {
+        this._data[id].answer = '(Failed to get response)';
+        this._data[id].pending = false;
+        this.save(getConvId());
+      }
+    },
+
+    addChild: function(parentId, childId) {
+      if (this._data[parentId]) {
+        this._data[parentId].children.push(childId);
+        this.save(getConvId());
+      }
+    },
+
+    get: function(id) { return this._data[id]; },
+
+    toggle: function(id) {
+      if (this._data[id]) {
+        this._data[id].expanded = !this._data[id].expanded;
+        this.save(getConvId());
+      }
+    },
+
+    getForMessage: function(msgId) {
+      var result = {};
+      for (var key in this._data) {
+        if (this._data.hasOwnProperty(key) && this._data[key].msgId === msgId) {
+          result[this._data[key].paraIdx] = this._data[key];
+        }
+      }
+      return result;
+    },
+
+    findByMsgAndPara: function(msgId, paraIdx) {
+      for (var key in this._data) {
+        if (this._data.hasOwnProperty(key)) {
+          var t = this._data[key];
+          if (t.msgId === msgId && t.paraIdx === paraIdx) {
+            return t;
+          }
+        }
+      }
+      return null;
+    }
+  };
+
+  /* ============================================================
+     Chat Controller
+     ============================================================ */
+
+  var ChatCtrl = {
+    getInput: function() {
+      return (
+        document.querySelector('div.ProseMirror[contenteditable="true"]') ||
+        document.querySelector('#prompt-textarea') ||
+        document.querySelector('textarea[placeholder]') ||
+        document.querySelector('[contenteditable="true"]')
+      );
+    },
+
+    getSendButton: function() {
+      var btns = document.querySelectorAll('button');
+      for (var i = 0; i < btns.length; i++) {
+        var label = btns[i].getAttribute('aria-label') || '';
+        var testid = btns[i].getAttribute('data-testid') || '';
+        if (/send|submit|发送/i.test(label) || testid === 'send-button') {
+          return btns[i];
+        }
+      }
+      // Fallback: find a button that is a sibling of the input
+      var input = this.getInput();
+      if (input) {
+        var parent = input.closest('form') || input.parentElement;
+        while (parent && parent.tagName !== 'BODY') {
+          var btn = parent.querySelector('button');
+          if (btn) return btn;
+          parent = parent.parentElement;
+        }
+      }
+      return null;
+    },
+
+    sendMessage: function(text) {
+      var input = this.getInput();
+      if (!input) return false;
+
+      // Focus and fill the input
+      input.focus();
+
+      if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
+        // Standard input
+        input.value = text;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      } else {
+        // contenteditable div
+        input.textContent = '';
+        input.focus();
+        // Use execCommand for contenteditable
+        try {
+          document.execCommand('insertText', false, text);
+        } catch (e) {
+          input.textContent = text;
+        }
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+
+      // Click send
+      var btn = this.getSendButton();
+      if (btn && !btn.disabled) {
+        setTimeout(function() { btn.click(); }, 100);
+        return true;
+      }
+      // Try pressing Enter if button not found
+      setTimeout(function() {
+        input.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true
+        }));
+      }, 100);
+      return true;
+    },
+
+    waitForResponse: function(callback) {
+      var startTime = Date.now();
+      var lastText = '';
+      var stableCount = 0;
+      var stableNeeded = Math.ceil(STREAM_STABLE_MS / STREAM_POLL_MS);
+
+      var poll = function() {
+        var elapsed = Date.now() - startTime;
+
+        if (elapsed > STREAM_TIMEOUT_MS) {
+          callback(new Error('timeout'), null);
+          return;
+        }
+
+        var msgs = document.querySelectorAll('[data-message-author-role="assistant"]');
+        if (msgs.length === 0) {
+          setTimeout(poll, STREAM_POLL_MS);
+          return;
+        }
+
+        var last = msgs[msgs.length - 1];
+        var currentText = (last.textContent || '').trim();
+
+        // Check for stop button - if it's gone, streaming might be done
+        var stopBtn = document.querySelector('[data-testid="stop-button"], button[aria-label*="Stop"]');
+
+        if (currentText === lastText && currentText.length > 0) {
+          stableCount++;
+          // If stable and no stop button visible, likely done
+          if (stableCount >= stableNeeded && !stopBtn) {
+            callback(null, last, currentText);
+            return;
+          }
+        } else {
+          lastText = currentText;
+          stableCount = 0;
+        }
+
+        setTimeout(poll, STREAM_POLL_MS);
+      };
+
+      setTimeout(poll, 1000);
+    }
+  };
+
+  /* ============================================================
+     UI Renderer
+     ============================================================ */
+
+  var UI = {
+    createAnchorBtn: function(msgId, paraIdx) {
+      var btn = document.createElement('button');
+      btn.className = 'aq-anchor-btn';
+      btn.innerHTML = '&#x2795;';
+      btn.title = 'Ask about this paragraph';
+      btn.setAttribute('data-aq-msg', msgId);
+      btn.setAttribute('data-aq-para', paraIdx);
+
+      btn.addEventListener('click', function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        btn.classList.add('aq-active');
+        UI.showInputBox(btn);
+      });
+
+      return btn;
+    },
+
+    showInputBox: function(anchorBtn) {
+      var paraEl = anchorBtn.parentElement;
+      var msgId = anchorBtn.getAttribute('data-aq-msg');
+      var paraIdx = parseInt(anchorBtn.getAttribute('data-aq-para'), 10);
+      var paraText = (paraEl.textContent || '').trim();
+
+      // Already has an active input?
+      var existing = paraEl.querySelector('.aq-input-wrapper');
+      if (existing) {
+        existing.querySelector('.aq-input-field').focus();
+        return;
+      }
+
+      // Also close any other open inputs
+      document.querySelectorAll('.aq-input-wrapper').forEach(function(w) { w.remove(); });
+      document.querySelectorAll('.aq-anchor-btn.aq-active').forEach(function(b) {
+        b.classList.remove('aq-active');
+      });
+      anchorBtn.classList.add('aq-active');
+
+      var wrapper = document.createElement('div');
+      wrapper.className = 'aq-input-wrapper';
+
+      var textarea = document.createElement('textarea');
+      textarea.className = 'aq-input-field';
+      textarea.placeholder = 'What would you like to ask about this paragraph?';
+      textarea.rows = 2;
+
+      var actions = document.createElement('div');
+      actions.className = 'aq-input-actions';
+
+      var sendBtn = document.createElement('button');
+      sendBtn.className = 'aq-btn aq-btn-send';
+      sendBtn.textContent = 'Ask';
+
+      var cancelBtn = document.createElement('button');
+      cancelBtn.className = 'aq-btn aq-btn-cancel';
+      cancelBtn.textContent = 'Cancel';
+
+      actions.appendChild(sendBtn);
+      actions.appendChild(cancelBtn);
+      wrapper.appendChild(textarea);
+      wrapper.appendChild(actions);
+
+      // Insert after the paragraph
+      if (paraEl.nextSibling) {
+        paraEl.parentNode.insertBefore(wrapper, paraEl.nextSibling);
+      } else {
+        paraEl.parentNode.appendChild(wrapper);
+      }
+
+      textarea.focus();
+
+      var cleanup = function() {
+        wrapper.remove();
+        anchorBtn.classList.remove('aq-active');
+      };
+
+      var doSubmit = function() {
+        var question = textarea.value.trim();
+        if (!question) return;
+        if (pendingThreadId) return; // Already waiting for a response
+
+        // Disable UI
+        sendBtn.disabled = true;
+        textarea.disabled = true;
+        sendBtn.textContent = 'Asking...';
+
+        // Create thread
+        var thread = Threads.create(msgId, paraIdx, paraText, question);
+        pendingThreadId = thread.id;
+
+        // Build contextualized message
+        var fullMsg = 'Regarding this paragraph from your previous answer:\n"""\n' +
+          paraText + '\n"""\n\n' +
+          'My follow-up question: ' + question;
+
+        // Replace input wrapper with loading placeholder
+        var loadingEl = document.createElement('div');
+        loadingEl.className = 'aq-loading';
+        loadingEl.innerHTML = '<div class="aq-spinner"></div> Waiting for response...';
+        loadingEl.setAttribute('data-aq-thread-id', thread.id);
+        wrapper.parentNode.insertBefore(loadingEl, wrapper);
+        cleanup();
+
+        // Send via ChatGPT
+        var sent = ChatCtrl.sendMessage(fullMsg);
+        if (!sent) {
+          Threads.failThread(thread.id);
+          pendingThreadId = null;
+          loadingEl.remove();
+          return;
+        }
+
+        // Wait for response
+        ChatCtrl.waitForResponse(function(err, msgEl, text) {
+          pendingThreadId = null;
+
+          if (err) {
+            Threads.failThread(thread.id);
+            loadingEl.innerHTML = '<span style="color:red">Failed to get response. Please try again.</span>';
+            return;
+          }
+
+          // Update thread with answer
+          Threads.updateAnswer(thread.id, text);
+
+          // Render the thread card
+          loadingEl.remove();
+          var card = UI.createThreadCard(thread, text, 0, msgEl);
+          var anchorEl = anchorBtn.parentElement;
+          var container = anchorEl.querySelector('.aq-thread-container') || anchorEl.parentElement;
+
+          // Insert after anchor paragraph or after existing thread content
+          var insertAfter = anchorEl;
+          var next = insertAfter.nextSibling;
+          if (next && next.classList && next.classList.contains('aq-thread-card')) {
+            insertAfter = next;
+          }
+          if (insertAfter.nextSibling) {
+            insertAfter.parentNode.insertBefore(card, insertAfter.nextSibling);
+          } else {
+            insertAfter.parentNode.appendChild(card);
+          }
+
+          // Collapse the original message pair at the bottom
+          UI.collapseOriginalMessages(msgEl);
+
+          // Re-add anchors to the new answer content
+          processMessageContent(card.querySelector('.aq-thread-answer-body'), 'thread_' + thread.id, 0);
+        });
+      };
+
+      sendBtn.addEventListener('click', doSubmit);
+      cancelBtn.addEventListener('click', cleanup);
+      textarea.addEventListener('keydown', function(e) {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          doSubmit();
+        }
+        if (e.key === 'Escape') {
+          cleanup();
+        }
+      });
+    },
+
+    createThreadCard: function(thread, answer, depth, originalMsgEl) {
+      var card = document.createElement('div');
+      card.className = 'aq-thread-card aq-expanded';
+      card.setAttribute('data-aq-thread-id', thread.id);
+      depth = Math.min(depth, 4);
+
+      // Question bar (collapsible header)
+      var bar = document.createElement('div');
+      bar.className = 'aq-thread-question-bar';
+      bar.innerHTML =
+        '<span class="aq-toggle-icon">&#9654;</span>' +
+        '<span class="aq-question-label">Q:</span>' +
+        '<span class="aq-question-preview">' + htmlEscape(thread.question) + '</span>';
+
+      bar.addEventListener('click', function() {
+        Threads.toggle(thread.id);
+        var t = Threads.get(thread.id);
+        if (t && t.expanded) {
+          card.classList.add('aq-expanded');
+        } else {
+          card.classList.remove('aq-expanded');
+        }
+      });
+
+      // Answer body
+      var body = document.createElement('div');
+      body.className = 'aq-thread-answer-body';
+      body.innerHTML = simpleMD(answer);
+      body.setAttribute('data-aq-thread-answer', thread.id);
+
+      card.appendChild(bar);
+      card.appendChild(body);
+
+      return card;
+    },
+
+    collapseOriginalMessages: function(assistantMsgEl) {
+      if (!assistantMsgEl) return;
+
+      try {
+        // Find the user message that preceded this assistant message
+        var userMsg = findPrecedingUserMessage(assistantMsgEl);
+
+        // Collapse user message
+        if (userMsg && !userMsg.classList.contains('aq-collapsed-msg')) {
+          collapseSingleMessage(userMsg, 'anchor question');
+        }
+
+        // Collapse assistant message
+        if (!assistantMsgEl.classList.contains('aq-collapsed-msg')) {
+          collapseSingleMessage(assistantMsgEl, 'anchor answer');
+        }
+      } catch (e) {
+        // Silently fail - collapsing is cosmetic
+      }
+    },
+
+  };
+
+  /* ============================================================
+     Helper: find preceding user message
+     ============================================================ */
+
+  function findPrecedingUserMessage(assistantEl) {
+    var container = assistantEl.closest('[data-testid^="conversation-turn"]') ||
+                    assistantEl.closest('article') ||
+                    assistantEl.parentElement;
+
+    if (container) {
+      // Walk backwards through siblings
+      var prev = container.previousElementSibling;
+      while (prev) {
+        var userMsg = prev.querySelector('[data-message-author-role="user"]');
+        if (userMsg) return userMsg;
+        prev = prev.previousElementSibling;
+      }
+    }
+    return null;
+  }
+
+  function collapseSingleMessage(msgEl, label) {
+    // Add collapsed class
+    msgEl.classList.add('aq-collapsed-msg');
+
+    var labelEl = document.createElement('span');
+    labelEl.className = 'aq-collapsed-label';
+    labelEl.textContent = 'Anchored: ' + label + ' (click to expand)';
+    labelEl.style.cssText = 'display:block;padding:4px 0;';
+
+    // Insert label at top of message
+    if (msgEl.firstChild) {
+      msgEl.insertBefore(labelEl, msgEl.firstChild);
+    } else {
+      msgEl.appendChild(labelEl);
+    }
+
+    // Click to expand
+    msgEl.addEventListener('click', function expandHandler() {
+      msgEl.classList.remove('aq-collapsed-msg');
+      msgEl.classList.add('aq-uncollapsed');
+      var lbl = msgEl.querySelector('.aq-collapsed-label');
+      if (lbl) lbl.remove();
+      msgEl.removeEventListener('click', expandHandler);
+    });
+  }
+
+  function insertAfter(refEl, newEl) {
+    if (refEl.nextSibling) {
+      refEl.parentNode.insertBefore(newEl, refEl.nextSibling);
+    } else {
+      refEl.parentNode.appendChild(newEl);
+    }
+  }
+
+  /* ============================================================
+     Message Parser
+     ============================================================ */
+
+  function getAnchorableElements(container) {
+    var candidates = container.querySelectorAll('p, li, h1, h2, h3, h4, td, th, blockquote');
+    var result = [];
+    for (var i = 0; i < candidates.length; i++) {
+      var el = candidates[i];
+      var text = el.textContent.trim();
+      // Skip empty elements, very short text, code blocks
+      if (text.length < 15) continue;
+      if (el.closest('pre, code, .aq-thread-card')) continue;
+      if (el.querySelector('.aq-anchor-btn')) continue;
+      result.push(el);
+    }
+    return result;
+  }
+
+  function processMessageContent(container, msgId, baseParaIdx) {
+    var elements = getAnchorableElements(container);
+    elements.forEach(function(el, idx) {
+      if (el.querySelector('.aq-anchor-btn')) return;
+      el.classList.add('aq-anchorable');
+
+      var paraIdx = baseParaIdx + idx;
+      var btn = UI.createAnchorBtn(msgId, paraIdx);
+      el.appendChild(btn);
+
+      // Restore saved threads for this paragraph
+      var existing = Threads.findByMsgAndPara(msgId, paraIdx);
+      if (existing && existing.answer && !existing.pending) {
+        var card = UI.createThreadCard(existing, existing.answer, 0, null);
+        insertAfter(el, card);
+        // Process nested threads within the answer body
+        var body = card.querySelector('.aq-thread-answer-body');
+        if (body) processMessageContent(body, 'thread_' + existing.id, 0);
+      }
+    });
+  }
+
+  function processAssistantMessage(msgEl, idx) {
+    var msgId = msgEl.getAttribute('data-message-id') || String(idx);
+    // Ensure message ID is preserved
+    if (!msgEl.getAttribute('data-message-id')) {
+      msgEl.setAttribute('data-message-id', msgId);
+    }
+    processMessageContent(msgEl, msgId, 0);
+  }
+
+  /* ============================================================
+     DOM Observer
+     ============================================================ */
+
+  function findConversationContainer() {
+    return (
+      document.querySelector('[role="presentation"] .flex.flex-col') ||
+      document.querySelector('main') ||
+      document.querySelector('[data-testid="conversation-turn"]') ||
+      document.querySelector('#__next main') ||
+      document.body
+    );
+  }
+
+  function findAllAssistantMessages() {
+    return document.querySelectorAll('[data-message-author-role="assistant"]');
+  }
+
+  function processAllExistingMessages() {
+    var messages = findAllAssistantMessages();
+    messages.forEach(function(msg, idx) {
+      if (msg.hasAttribute('data-aq-processed')) return;
+      msg.setAttribute('data-aq-processed', '1');
+      processAssistantMessage(msg, idx);
+    });
+  }
+
+  function startObserver() {
+    if (mainObserver) mainObserver.disconnect();
+
+    var container = findConversationContainer();
+    if (!container) {
+      setTimeout(startObserver, 1000);
+      return;
+    }
+
+    mainObserver = new MutationObserver(function(mutations) {
+      var shouldProcess = false;
+      for (var i = 0; i < mutations.length; i++) {
+        var m = mutations[i];
+        for (var j = 0; j < m.addedNodes.length; j++) {
+          var node = m.addedNodes[j];
+          if (node.nodeType === 1) {
+            // Check if this node or its descendants contain assistant messages
+            if (node.querySelectorAll) {
+              var msgs = node.querySelectorAll('[data-message-author-role="assistant"]');
+              if (msgs.length > 0) shouldProcess = true;
+            }
+            if (node.getAttribute && node.getAttribute('data-message-author-role') === 'assistant') {
+              shouldProcess = true;
+            }
+          }
+        }
+      }
+      if (shouldProcess) {
+        requestAnimationFrame(function() {
+          processAllExistingMessages();
+        });
+      }
+    });
+
+    mainObserver.observe(container, {
+      childList: true,
+      subtree: true
+    });
+  }
+
+  /* ============================================================
+     URL / Conversation Change Detection
+     ============================================================ */
+
+  function checkConvChange() {
+    var newId = getConvId();
+    if (newId !== currentConvId) {
+      // Save current
+      if (currentConvId) Threads.save(currentConvId);
+
+      var oldId = currentConvId;
+      currentConvId = newId;
+
+      // Load new
+      Threads.load(currentConvId);
+
+      // Reset processed flags
+      var processed = document.querySelectorAll('[data-aq-processed]');
+      processed.forEach(function(el) { el.removeAttribute('data-aq-processed'); });
+
+      // Process messages for new conversation
+      setTimeout(function() {
+        processAllExistingMessages();
+      }, 500);
+    }
+  }
+
+  /* ============================================================
+     Init
+     ============================================================ */
+
+  function init() {
+    currentConvId = getConvId();
+    Threads.load(currentConvId);
+
+    // Process existing messages
+    setTimeout(function() {
+      processAllExistingMessages();
+    }, 1000);
+
+    // Start observer
+    setTimeout(startObserver, 800);
+
+    // Poll for URL changes (SPA navigation)
+    urlCheckTimer = setInterval(checkConvChange, URL_CHECK_INTERVAL);
+
+    // Also observe pushState
+    var _pushState = history.pushState;
+    history.pushState = function() {
+      _pushState.apply(this, arguments);
+      setTimeout(checkConvChange, 500);
+    };
+    var _replaceState = history.replaceState;
+    history.replaceState = function() {
+      _replaceState.apply(this, arguments);
+      setTimeout(checkConvChange, 500);
+    };
+  }
+
+  // Start when DOM is ready
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
