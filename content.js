@@ -224,7 +224,7 @@
         return false;
       }
 
-      input.focus();
+      input.focus({ preventScroll: true });
 
       if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
         // Use native value setter for React compatibility
@@ -244,7 +244,7 @@
       } else {
         // contenteditable div — clear then insert
         input.textContent = '';
-        input.focus();
+        input.focus({ preventScroll: true });
         try {
           document.execCommand('selectAll', false, null);
           document.execCommand('insertText', false, text);
@@ -439,10 +439,24 @@
           return;
         }
 
+        // Lock scroll position to the anchor paragraph
+        var scrollLockPara = paraEl;
+        var scrollLockTimer = null;
+        function lockScroll() {
+          scrollLockPara.scrollIntoView({ behavior: 'instant', block: 'center' });
+        }
+        // Fight against ChatGPT's auto-scroll-to-bottom
+        lockScroll();
+        scrollLockTimer = setInterval(lockScroll, 100);
+
         ChatCtrl.waitForResponse(function(err, msgEl, text) {
+          // Release scroll lock
+          clearInterval(scrollLockTimer);
           pendingThreadId = null;
 
           if (err) {
+            clearInterval(scrollLockTimer);
+            pendingThreadId = null;
             Threads.failThread(thread.id);
             loadingEl.innerHTML = '<span style="color:red">Failed to get response. Please try again.</span>';
             return;
